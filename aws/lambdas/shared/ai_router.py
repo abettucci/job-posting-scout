@@ -52,6 +52,30 @@ def _is_json_request(system: str, messages: List[Dict[str, Any]]) -> bool:
     return "json" in text.casefold()
 
 
+def _extract_json_text(text: str) -> str:
+    """Return the JSON object inside a reply, tolerating ```json fences and surrounding prose.
+
+    Free models often wrap JSON in a markdown fence or add a sentence before it.
+    Raises ValueError when no JSON object can be recovered.
+    """
+    candidate = text.strip()
+    if candidate.startswith("```"):
+        candidate = candidate.split("```", 2)[1].strip()
+        if candidate.startswith("json"):
+            candidate = candidate[4:].strip()
+    try:
+        json.loads(candidate)
+        return candidate
+    except ValueError:
+        pass
+    start, end = candidate.find("{"), candidate.rfind("}")
+    if start == -1 or end <= start:
+        raise ValueError("provider returned malformed JSON")
+    candidate = candidate[start:end + 1]
+    json.loads(candidate)  # raises ValueError when still malformed
+    return candidate
+
+
 class _Messages:
     def __init__(self, router: "AIProviderRouter"):
         self._router = router
@@ -139,9 +163,12 @@ class AIProviderRouter:
                 text = _as_text(getattr(result, "content", []))
                 if _is_json_request(_as_text(kwargs.get("system") or ""), kwargs.get("messages") or []):
                     try:
-                        json.loads(text)
+                        cleaned = _extract_json_text(text)
                     except (TypeError, ValueError):
                         raise ValueError("provider returned malformed JSON") from None
+                    if cleaned != text and isinstance(result, SimpleNamespace) and result.content:
+                        # Hand callers the bare JSON; they parse the text directly.
+                        result.content[0].text = cleaned
                 self.last_provider = provider
                 self.last_model = model
                 if reservation:
@@ -150,7 +177,9 @@ class AIProviderRouter:
                 return result
             except Exception as exc:
                 errors.append(f"{provider}:{type(exc).__name__}")
-                logger.warning("AI provider failed provider=%s error=%s", provider, type(exc).__name__)
+                # ValueError messages here are fixed strings or JSON parser positions, never prompt or reply text.
+                detail = str(exc)[:120] if isinstance(exc, ValueError) else ""
+                logger.warning("AI provider failed provider=%s error=%s detail=%s", provider, type(exc).__name__, detail)
 
         raise AIProviderUnavailableError(", ".join(errors) or "provider deadline exceeded")
 
