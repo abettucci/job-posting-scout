@@ -51,6 +51,7 @@ class DynamoDBClient:
         interviews_table: str = "",
         resumes_table: str = "",
         cv_history_table: str = "",
+        resume_drafts_table: str = "",
         company_size_cache_table: str = "",
         scrape_runs_table: str = "",
         region: str = "us-east-1",
@@ -64,6 +65,7 @@ class DynamoDBClient:
         self.interviews = db.Table(interviews_table) if interviews_table else None
         self.resumes = db.Table(resumes_table) if resumes_table else None
         self.cv_history = db.Table(cv_history_table) if cv_history_table else None
+        self.resume_drafts = db.Table(resume_drafts_table) if resume_drafts_table else None
         self.company_size_cache = db.Table(company_size_cache_table) if company_size_cache_table else None
         self.scrape_runs = db.Table(scrape_runs_table) if scrape_runs_table else None
 
@@ -668,4 +670,52 @@ class DynamoDBClient:
             return True
         except Exception as e:
             logger.error(f"delete_cv_history error: {e}")
+            return False
+
+    # ── Resume drafts ──────────────────────────────────────────────────────
+    # User-scoped unfinished CV/cover-letter attempts. Every write pins user_id,
+    # so a draft_id from another account can never address someone else's row.
+
+    def save_resume_draft(self, user_id: str, draft: Dict) -> bool:
+        if not self.resume_drafts:
+            return False
+        try:
+            item = {**draft, "user_id": user_id}
+            item["ttl"] = int(datetime.now(timezone.utc).timestamp()) + 90 * 86400
+            self.resume_drafts.put_item(Item=_to_decimal(item))
+            return True
+        except Exception as e:
+            logger.error(f"save_resume_draft error: {e}")
+            return False
+
+    def get_resume_draft(self, user_id: str, draft_id: str) -> Optional[Dict]:
+        if not self.resume_drafts:
+            return None
+        try:
+            resp = self.resume_drafts.get_item(Key={"user_id": user_id, "draft_id": draft_id})
+            item = resp.get("Item")
+            return _from_decimal(item) if item else None
+        except Exception as e:
+            logger.error(f"get_resume_draft error: {e}")
+            return None
+
+    def get_user_resume_drafts(self, user_id: str) -> List[Dict]:
+        if not self.resume_drafts:
+            return []
+        try:
+            resp = self.resume_drafts.query(KeyConditionExpression=Key("user_id").eq(user_id))
+            items = [_from_decimal(item) for item in resp.get("Items", [])]
+            return sorted(items, key=lambda d: str(d.get("updated_at") or ""), reverse=True)
+        except Exception as e:
+            logger.error(f"get_user_resume_drafts error: {e}")
+            return []
+
+    def delete_resume_draft(self, user_id: str, draft_id: str) -> bool:
+        if not self.resume_drafts:
+            return False
+        try:
+            self.resume_drafts.delete_item(Key={"user_id": user_id, "draft_id": draft_id})
+            return True
+        except Exception as e:
+            logger.error(f"delete_resume_draft error: {e}")
             return False
