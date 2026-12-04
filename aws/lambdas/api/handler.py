@@ -34,6 +34,7 @@ _db = DynamoDBClient(
     interviews_table=_cfg.interviews_table,
     resumes_table=_cfg.resumes_table,
     cv_history_table=_cfg.cv_history_table,
+    resume_drafts_table=_cfg.resume_drafts_table,
     scrape_runs_table=_cfg.scrape_runs_table,
     region=_cfg.region,
 )

@@ -9,6 +9,7 @@ import {
   type ResumeData,
   type ResumeTemplate,
   type ResumeCheckResult,
+  type ResumeDraftSummary,
   type ResumeExperience,
   type ResumeEducation,
   type ResumeProject,
@@ -215,6 +216,55 @@ function ScoreRing({ score, size = 80 }: { score: number; size?: number }) {
 
 type Tab = "builder" | "tailor" | "cover" | "checker" | "prep" | "brief" | "upskill" | "history";
 
+// Identity of a draft's inputs, used to skip autosaves when nothing changed.
+function draftKey(...parts: string[]): string {
+  return parts.join("\u0001");
+}
+
+function DraftsPanel({
+  kind, drafts, busyId, error, onContinue, onDelete,
+}: {
+  kind: "tailor" | "cover";
+  drafts: ResumeDraftSummary[];
+  busyId: string | null;
+  error: string;
+  onContinue: (draftId: string) => void;
+  onDelete: (draftId: string) => void;
+}) {
+  const items = drafts.filter((d) => d.kind === kind);
+  if (items.length === 0 && !error) return null;
+  return (
+    <section className="border border-slate-200 dark:border-slate-700 rounded-xl p-4 space-y-3">
+      <p className="text-xs font-semibold uppercase tracking-[0.18em] text-brand">Borradores</p>
+      {error && <p className="text-sm text-red-500">{error}</p>}
+      <ul className="space-y-2">
+        {items.map((d) => (
+          <li key={d.draft_id} className="flex items-start justify-between gap-3 text-sm">
+            <div className="min-w-0">
+              <div className="font-medium text-slate-900 dark:text-white truncate">
+                {d.role || "Sin rol"} · {d.company || "Sin empresa"}
+              </div>
+              <div className="text-xs text-slate-500 dark:text-slate-400">
+                {d.status === "done" ? "Generado" : d.status === "failed" ? `Falló: ${d.error}` : "Sin generar"}
+                {" · "}
+                {new Date(d.updated_at).toLocaleString()}
+              </div>
+            </div>
+            <div className="flex gap-3 shrink-0">
+              <button onClick={() => onContinue(d.draft_id)} disabled={busyId === d.draft_id} className="text-brand hover:underline text-xs">
+                Continuar
+              </button>
+              <button onClick={() => onDelete(d.draft_id)} disabled={busyId === d.draft_id} className="text-slate-500 hover:text-red-500 text-xs">
+                Borrar
+              </button>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 export default function ResumePage() {
   const { user } = useAuth();
   const router = useRouter();
@@ -317,6 +367,109 @@ export default function ResumePage() {
   const [coverDownloading, setCoverDownloading] = useState(false);
   const [coverError, setCoverError] = useState("");
 
+  // ── Drafts: job text and attempts are saved, so a failed AI run can be resumed ──
+  const [drafts, setDrafts] = useState<ResumeDraftSummary[]>([]);
+  const [draftBusyId, setDraftBusyId] = useState<string | null>(null);
+  const [draftsError, setDraftsError] = useState("");
+  const tailorDraftIdRef = useRef<string | null>(null);
+  const coverDraftIdRef = useRef<string | null>(null);
+  const lastSavedRef = useRef<{ tailor: string; cover: string }>({ tailor: "", cover: "" });
+
+  const refreshDrafts = async () => {
+    try {
+      setDrafts((await api.listResumeDrafts()).items);
+    } catch {
+      // The list is a convenience; generating still works without it.
+    }
+  };
+
+  const saveDraftNow = async (
+    kind: "tailor" | "cover", jobDescription: string, company: string, role: string, jobId: string | null,
+  ) => {
+    const ref = kind === "tailor" ? tailorDraftIdRef : coverDraftIdRef;
+    if (!ref.current) ref.current = crypto.randomUUID();
+    await api.saveResumeDraft(ref.current, {
+      kind, job_description: jobDescription, company, role, job_id: jobId ?? undefined,
+    });
+    lastSavedRef.current[kind] = draftKey(jobDescription, company, role, jobId ?? "");
+    return ref.current;
+  };
+
+  const continueDraft = async (draftId: string) => {
+    setDraftBusyId(draftId);
+    setDraftsError("");
+    try {
+      const d = await api.getResumeDraft(draftId);
+      const key = draftKey(d.job_description, d.company, d.role, d.job_id);
+      if (d.kind === "tailor") {
+        tailorDraftIdRef.current = d.draft_id;
+        lastSavedRef.current.tailor = key;
+        setTailorJobId(d.job_id || null);
+        setTailorJobDesc(d.job_description);
+        setTailorCompany(d.company);
+        setTailorRole(d.role);
+        setActiveTab("tailor");
+      } else {
+        coverDraftIdRef.current = d.draft_id;
+        lastSavedRef.current.cover = key;
+        setCoverJobId(d.job_id || null);
+        setCoverJobDesc(d.job_description);
+        setCoverCompany(d.company);
+        setCoverRole(d.role);
+        setCoverLetter(d.status === "done" ? d.output : "");
+        setActiveTab("cover");
+      }
+    } catch (e: unknown) {
+      setDraftsError(e instanceof Error ? e.message : "No se pudo abrir el borrador");
+    } finally {
+      setDraftBusyId(null);
+    }
+  };
+
+  const deleteDraft = async (draftId: string) => {
+    if (!window.confirm("¿Borrar este borrador? No se puede deshacer.")) return;
+    setDraftBusyId(draftId);
+    setDraftsError("");
+    try {
+      await api.deleteResumeDraft(draftId);
+      if (tailorDraftIdRef.current === draftId) tailorDraftIdRef.current = null;
+      if (coverDraftIdRef.current === draftId) coverDraftIdRef.current = null;
+      await refreshDrafts();
+    } catch (e: unknown) {
+      setDraftsError(e instanceof Error ? e.message : "No se pudo borrar el borrador");
+    } finally {
+      setDraftBusyId(null);
+    }
+  };
+
+  useEffect(() => { refreshDrafts(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Autosave the tailor inputs after a short pause; skip when they match the last save.
+  useEffect(() => {
+    const jd = tailorJobDesc.trim();
+    const co = tailorCompany.trim();
+    const ro = tailorRole.trim();
+    if (!jd && !co && !ro) return;
+    if (draftKey(jd, co, ro, tailorJobId ?? "") === lastSavedRef.current.tailor) return;
+    const timer = setTimeout(() => {
+      saveDraftNow("tailor", jd, co, ro, tailorJobId).then(refreshDrafts).catch(() => {});
+    }, 1200);
+    return () => clearTimeout(timer);
+  }, [tailorJobDesc, tailorCompany, tailorRole, tailorJobId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Same autosave for the cover letter inputs.
+  useEffect(() => {
+    const jd = coverJobDesc.trim();
+    const co = coverCompany.trim();
+    const ro = coverRole.trim();
+    if (!jd && !co && !ro) return;
+    if (draftKey(jd, co, ro, coverJobId ?? "") === lastSavedRef.current.cover) return;
+    const timer = setTimeout(() => {
+      saveDraftNow("cover", jd, co, ro, coverJobId).then(refreshDrafts).catch(() => {});
+    }, 1200);
+    return () => clearTimeout(timer);
+  }, [coverJobDesc, coverCompany, coverRole, coverJobId]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // Load saved resume on mount
   useEffect(() => {
     api.getResume().then((saved) => {
@@ -356,17 +509,20 @@ export default function ResumePage() {
     setCoverError("");
     setCoverLetter("");
     try {
+      const draftId = await saveDraftNow("cover", coverJobDesc.trim(), coverCompany.trim(), coverRole.trim(), coverJobId).catch(() => undefined);
       const { letter } = await api.generateCoverLetter({
         job_id: coverJobId ?? undefined,
         job_description: coverJobId ? undefined : coverJobDesc.trim(),
         company: coverCompany.trim() || undefined,
         role: coverRole.trim() || undefined,
+        draft_id: draftId,
       });
       setCoverLetter(letter);
     } catch (e: unknown) {
       setCoverError(e instanceof Error ? e.message : "Could not generate cover letter");
     } finally {
       setCoverGenerating(false);
+      refreshDrafts();
     }
   };
 
@@ -400,12 +556,14 @@ export default function ResumePage() {
     setTailoring(true);
     setTailorError("");
     try {
+      const draftId = await saveDraftNow("tailor", tailorJobDesc.trim(), tailorCompany.trim(), tailorRole.trim(), tailorJobId).catch(() => undefined);
       const tailored = await api.tailorResume({
         job_id: tailorJobId ?? undefined,
         job_description: tailorJobId ? undefined : tailorJobDesc.trim(),
         company: tailorCompany.trim() || undefined,
         role: tailorRole.trim() || undefined,
         hidden_keywords: tailorHiddenKeywords || undefined,
+        draft_id: draftId,
       });
       setOriginalResume(resume);
       setResume(tailored);
@@ -417,6 +575,7 @@ export default function ResumePage() {
       setTailorError(e instanceof Error ? e.message : "Could not tailor resume");
     } finally {
       setTailoring(false);
+      refreshDrafts();
     }
   };
 
@@ -1384,6 +1543,15 @@ export default function ResumePage() {
             </span>
           </label>
 
+          <DraftsPanel
+            kind="tailor"
+            drafts={drafts}
+            busyId={draftBusyId}
+            error={draftsError}
+            onContinue={continueDraft}
+            onDelete={deleteDraft}
+          />
+
           {tailorError && (
             <div className="p-3 bg-red-900/40 border border-red-700 rounded text-red-300 text-sm">{tailorError}</div>
           )}
@@ -1464,6 +1632,15 @@ export default function ResumePage() {
               <p className="text-xs text-slate-500 dark:text-slate-400">Optional, but it keeps the generated letter identifiable in Career history.</p>
             </div>
           )}
+
+          <DraftsPanel
+            kind="cover"
+            drafts={drafts}
+            busyId={draftBusyId}
+            error={draftsError}
+            onContinue={continueDraft}
+            onDelete={deleteDraft}
+          />
 
           {coverError && (
             <div className="p-3 bg-red-900/40 border border-red-700 rounded text-red-300 text-sm">{coverError}</div>

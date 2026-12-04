@@ -12,6 +12,7 @@ class Config:
     interviews_table: str
     resumes_table: str
     cv_history_table: str
+    resume_drafts_table: str
     company_size_cache_table: str
     scrape_runs_table: str
     ai_usage_table: str
@@ -48,6 +49,7 @@ def get_config() -> Config:
         interviews_table=os.environ.get("INTERVIEWS_TABLE", ""),
         resumes_table=os.environ.get("RESUMES_TABLE", ""),
         cv_history_table=os.environ.get("CV_HISTORY_TABLE", ""),
+        resume_drafts_table=os.environ.get("RESUME_DRAFTS_TABLE", ""),
         company_size_cache_table=os.environ.get("COMPANY_SIZE_CACHE_TABLE", ""),
         scrape_runs_table=os.environ.get("SCRAPE_RUNS_TABLE", ""),
         ai_usage_table=os.environ.get("AI_USAGE_TABLE", ""),

@@ -113,6 +113,7 @@ class TailorRequest(BaseModel):
     company: Optional[str] = Field(default=None, max_length=200)
     role: Optional[str] = Field(default=None, max_length=200)
     hidden_keywords: bool = False  # add an invisible ATS keyword line (opt-in)
+    draft_id: Optional[str] = Field(default=None, max_length=64)  # record the attempt on this draft
 
 class TranslateRequest(BaseModel):
     language: str = Field(..., min_length=2, max_length=40)
@@ -122,6 +123,14 @@ class CoverLetterRequest(BaseModel):
     job_id: Optional[str] = None
     company: Optional[str] = Field(default=None, max_length=200)
     role: Optional[str] = Field(default=None, max_length=200)
+    draft_id: Optional[str] = Field(default=None, max_length=64)  # record the attempt on this draft
+
+class DraftSaveRequest(BaseModel):
+    kind: str = Field(..., pattern="^(tailor|cover)$")
+    job_description: str = Field(default="", max_length=20000)
+    company: str = Field(default="", max_length=200)
+    role: str = Field(default="", max_length=200)
+    job_id: Optional[str] = Field(default=None, max_length=256)
 
 class CareerAnswerRequest(BaseModel):
     question: str = Field(..., min_length=8, max_length=1500)
@@ -1473,6 +1482,39 @@ def _application_answers_with_claude(client: Any, resume: ResumeData, job_contex
 
 # ── Router factory ────────────────────────────────────────────────────────────
 
+_DRAFT_ID_RE = re.compile(r"[A-Za-z0-9-]{8,64}")
+_DRAFT_SUMMARY_FIELDS = ("draft_id", "kind", "company", "role", "job_id", "status", "error", "created_at", "updated_at")
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _require_draft_id(draft_id: str) -> str:
+    if not _DRAFT_ID_RE.fullmatch(draft_id or ""):
+        raise HTTPException(400, "Invalid draft id")
+    return draft_id
+
+
+def _record_draft_result(db: Any, user_id: str, draft_id: Optional[str], status: str,
+                         output: str = "", error: str = "") -> None:
+    """Keep a draft in step with its last attempt, so a failed run can be resumed later."""
+    if not draft_id or not _DRAFT_ID_RE.fullmatch(draft_id):
+        return
+    draft = db.get_resume_draft(user_id, draft_id)
+    if not draft:
+        return
+    draft.update({"status": status, "output": output, "error": error, "updated_at": _now_iso()})
+    db.save_resume_draft(user_id, draft)
+
+
+def _draft_error_message(exc: Exception) -> str:
+    # HTTPException details are our own fixed messages; anything else gets a generic one.
+    if isinstance(exc, HTTPException):
+        return str(exc.detail)[:500]
+    return "Falló la generación. Tu texto quedó guardado; podés reintentar desde este borrador."
+
+
 def make_router(db: Any, cfg: Any, get_current_user: Callable) -> APIRouter:
     router = APIRouter(prefix="/resume", tags=["resume"])
     _anthropic = build_ai_client(cfg)
@@ -1669,6 +1711,15 @@ def make_router(db: Any, cfg: Any, get_current_user: Callable) -> APIRouter:
 
     @router.post("/tailor")
     def tailor_resume(body: TailorRequest, user=Depends(get_current_user)):
+        try:
+            result = _tailor_for_user(body, user)
+        except Exception as exc:
+            _record_draft_result(db, user["user_id"], body.draft_id, "failed", error=_draft_error_message(exc))
+            raise
+        _record_draft_result(db, user["user_id"], body.draft_id, "done", output=json.dumps(result))
+        return result
+
+    def _tailor_for_user(body: TailorRequest, user):
         saved = db.get_resume(user["user_id"])
         if not saved:
             raise HTTPException(404, "No saved resume found. Upload and save your resume first.")
@@ -1699,6 +1750,15 @@ def make_router(db: Any, cfg: Any, get_current_user: Callable) -> APIRouter:
 
     @router.post("/cover-letter")
     def cover_letter(body: CoverLetterRequest, user=Depends(get_current_user)):
+        try:
+            result = _cover_for_user(body, user)
+        except Exception as exc:
+            _record_draft_result(db, user["user_id"], body.draft_id, "failed", error=_draft_error_message(exc))
+            raise
+        _record_draft_result(db, user["user_id"], body.draft_id, "done", output=result["letter"])
+        return result
+
+    def _cover_for_user(body: CoverLetterRequest, user):
         saved = db.get_resume(user["user_id"])
         if not saved:
             raise HTTPException(404, "No saved resume found. Upload and save your resume first.")
@@ -1724,6 +1784,47 @@ def make_router(db: Any, cfg: Any, get_current_user: Callable) -> APIRouter:
                             headers={"Content-Disposition": "attachment; filename=cover-letter.pdf"})
         return Response(content=source, media_type="text/plain",
                         headers={"Content-Disposition": "attachment; filename=cover-letter.typ"})
+
+    @router.get("/drafts")
+    def list_resume_drafts(user=Depends(get_current_user)):
+        items = db.get_user_resume_drafts(user["user_id"])
+        return {"items": [{k: d.get(k, "") for k in _DRAFT_SUMMARY_FIELDS} for d in items]}
+
+    @router.get("/drafts/{draft_id}")
+    def get_resume_draft(draft_id: str, user=Depends(get_current_user)):
+        draft = db.get_resume_draft(user["user_id"], _require_draft_id(draft_id))
+        if not draft:
+            raise HTTPException(404, "Draft not found")
+        return draft
+
+    @router.put("/drafts/{draft_id}")
+    def save_resume_draft(draft_id: str, body: DraftSaveRequest, user=Depends(get_current_user)):
+        draft_id = _require_draft_id(draft_id)
+        existing = db.get_resume_draft(user["user_id"], draft_id)
+        now = _now_iso()
+        # Editing the inputs makes any earlier output stale, so the draft goes back to "draft".
+        draft = {
+            "draft_id": draft_id,
+            "kind": body.kind,
+            "job_description": body.job_description,
+            "company": body.company,
+            "role": body.role,
+            "job_id": body.job_id or "",
+            "status": "draft",
+            "output": "",
+            "error": "",
+            "created_at": (existing or {}).get("created_at") or now,
+            "updated_at": now,
+        }
+        if not db.save_resume_draft(user["user_id"], draft):
+            raise HTTPException(503, "Could not save draft. Please try again.")
+        return draft
+
+    @router.delete("/drafts/{draft_id}")
+    def delete_resume_draft(draft_id: str, user=Depends(get_current_user)):
+        if not db.delete_resume_draft(user["user_id"], _require_draft_id(draft_id)):
+            raise HTTPException(404, "Draft not found")
+        return {"deleted": True}
 
     @router.post("/history")
     def save_cv_history(body: CvHistorySaveRequest, user=Depends(get_current_user)):

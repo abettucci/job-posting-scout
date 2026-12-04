@@ -282,6 +282,28 @@ resource "aws_dynamodb_table" "cv_history" {
   }
 }
 
+# Unfinished or failed CV/cover-letter attempts, so a person can resume the job
+# description and generated text after an AI provider failure. Drafts are
+# user-scoped and expire after 90 days unless the person keeps working on them.
+resource "aws_dynamodb_table" "resume_drafts" {
+  name         = "${local.prefix}-resume-drafts"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "user_id"
+  range_key    = "draft_id"
+  attribute {
+    name = "user_id"
+    type = "S"
+  }
+  attribute {
+    name = "draft_id"
+    type = "S"
+  }
+  ttl {
+    attribute_name = "ttl"
+    enabled        = true
+  }
+}
+
 # One compact, user-scoped record per completed scraper invocation. This keeps
 # source health visible in the product without asking the person to inspect
 # CloudWatch, and expires automatically after an active search cycle.
@@ -361,6 +383,7 @@ resource "aws_iam_role_policy" "app_policy" {
           aws_dynamodb_table.telegram_codes.arn,
           aws_dynamodb_table.interviews.arn,
           aws_dynamodb_table.resumes.arn,
+          aws_dynamodb_table.resume_drafts.arn,
           aws_dynamodb_table.cv_history.arn,
           aws_dynamodb_table.company_size_cache.arn,
           aws_dynamodb_table.scrape_runs.arn,
@@ -432,6 +455,7 @@ resource "aws_lambda_function" "api" {
       INTERVIEWS_TABLE           = aws_dynamodb_table.interviews.name
       RESUMES_TABLE              = aws_dynamodb_table.resumes.name
       CV_HISTORY_TABLE           = aws_dynamodb_table.cv_history.name
+      RESUME_DRAFTS_TABLE        = aws_dynamodb_table.resume_drafts.name
       SCRAPE_RUNS_TABLE          = aws_dynamodb_table.scrape_runs.name
     }
   }

@@ -203,12 +203,18 @@ export const api = {
     req<{ why_this_role: string; team_contribution: string }>("/resume/application-answers", {
       method: "POST", body: JSON.stringify(body),
     }),
-  tailorResume: (body: { job_description?: string; job_id?: string; company?: string; role?: string; hidden_keywords?: boolean }) =>
+  tailorResume: (body: { job_description?: string; job_id?: string; company?: string; role?: string; hidden_keywords?: boolean; draft_id?: string }) =>
     req<ResumeData>("/resume/tailor", { method: "POST", body: JSON.stringify(body) }),
   translateResume: (language: string) =>
     req<ResumeData>("/resume/translate", { method: "POST", body: JSON.stringify({ language }) }),
-  generateCoverLetter: (body: { job_description?: string; job_id?: string; company?: string; role?: string }) =>
+  generateCoverLetter: (body: { job_description?: string; job_id?: string; company?: string; role?: string; draft_id?: string }) =>
     req<{ letter: string }>("/resume/cover-letter", { method: "POST", body: JSON.stringify(body) }),
+  listResumeDrafts: () => req<{ items: ResumeDraftSummary[] }>("/resume/drafts"),
+  getResumeDraft: (draftId: string) => req<ResumeDraft>(`/resume/drafts/${draftId}`),
+  saveResumeDraft: (draftId: string, body: { kind: "tailor" | "cover"; job_description: string; company: string; role: string; job_id?: string }) =>
+    req<ResumeDraft>(`/resume/drafts/${draftId}`, { method: "PUT", body: JSON.stringify(body) }),
+  deleteResumeDraft: (draftId: string) =>
+    req<{ deleted: boolean }>(`/resume/drafts/${draftId}`, { method: "DELETE" }),
   downloadCoverLetter: (resume: ResumeData, letter: string, compile = true) =>
     reqBlob("/resume/cover-letter/generate", {
       method: "POST",
@@ -522,6 +528,23 @@ export interface ResumeData {
 }
 
 export type ResumeTemplate = "typst-modern" | "typst-silver" | "latex-us";
+
+export interface ResumeDraftSummary {
+  draft_id: string;
+  kind: "tailor" | "cover";
+  company: string;
+  role: string;
+  job_id: string;
+  status: "draft" | "done" | "failed";
+  error: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ResumeDraft extends ResumeDraftSummary {
+  job_description: string;
+  output: string;
+}
 
 export interface CvHistoryEntry {
   user_id: string;
