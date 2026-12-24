@@ -38,6 +38,12 @@ variable "jwt_secret" {
   sensitive = true
 }
 
+variable "signup_enabled" {
+  description = "Allow public account creation (POST /auth/signup). Keep false for a single-user deployment."
+  type        = bool
+  default     = false
+}
+
 variable "gemini_api_key" {
   type      = string
   sensitive = true
@@ -434,6 +440,7 @@ resource "aws_lambda_function" "api" {
       ENVIRONMENT                = var.environment
       FRONTEND_URL               = var.frontend_url
       JWT_SECRET                 = var.jwt_secret
+      SIGNUP_ENABLED             = tostring(var.signup_enabled)
       GEMINI_API_KEY             = var.gemini_api_key
       GROQ_API_KEY               = var.groq_api_key
       OPENROUTER_API_KEY         = var.openrouter_api_key
