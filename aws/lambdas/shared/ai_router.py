@@ -128,16 +128,20 @@ class AIProviderRouter:
             active.append(("gemini", _GEMINI_MODEL))
         if self._openrouter_api_key:
             active.append(("openrouter", _OPENROUTER_MODEL))
-        if self._anthropic:
+        # With no paid budget, paid providers can't run; listing them would shrink
+        # each free provider's share of the time budget.
+        paid_enabled = self._daily_paid_budget_usd > 0
+        if self._anthropic and paid_enabled:
             active.append(("anthropic", _ANTHROPIC_MODEL))
-        if self._groq_api_key:
+        if self._groq_api_key and paid_enabled:
             active.append(("groq", _GROQ_MODEL))
         if not active:
             raise AIProviderUnavailableError("no AI provider configured")
 
         # Keep API requests within the synchronous gateway budget, while still
         # giving each configured provider a chance to respond.
-        total_budget = min(28.0, requested_timeout * len(active))
+        # 24s leaves room for cold start and database work inside the 30s Lambda limit.
+        total_budget = min(24.0, requested_timeout * len(active))
         deadline = time.monotonic() + total_budget
         errors = []
         for index, (provider, model) in enumerate(active):
@@ -179,6 +183,10 @@ class AIProviderRouter:
                 errors.append(f"{provider}:{type(exc).__name__}")
                 # ValueError messages here are fixed strings or JSON parser positions, never prompt or reply text.
                 detail = str(exc)[:120] if isinstance(exc, ValueError) else ""
+                # The status code alone separates a bad key, a quota limit and an outage.
+                status = getattr(getattr(exc, "response", None), "status_code", None)
+                if status:
+                    detail = f"HTTP {status}"
                 logger.warning("AI provider failed provider=%s error=%s detail=%s", provider, type(exc).__name__, detail)
 
         raise AIProviderUnavailableError(", ".join(errors) or "provider deadline exceeded")

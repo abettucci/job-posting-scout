@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional
@@ -1126,6 +1127,11 @@ STRICT RULES — identical to the tailoring step, never violate:
   no critique text — just the revised JSON.
 """
 
+def _has_time_for_review(started: float) -> bool:
+    """The review pass is optional: run it only if the draft left enough of the 30s Lambda limit."""
+    return time.monotonic() - started < 6.0
+
+
 def _review_tailored_resume(client: Any, original: ResumeData, tailored: ResumeData, job_description: str) -> ResumeData:
     # Keep the review pass bounded under API Gateway's 30s integration timeout.
     # A slow reviewer degrades gracefully to the draft instead of failing the whole request.
@@ -1727,8 +1733,10 @@ def make_router(db: Any, cfg: Any, get_current_user: Callable) -> APIRouter:
 
         job_description = _resolve_job_description(db, user["user_id"], body.job_description, body.job_id)
 
+        started = time.monotonic()
         tailored = _tailor_with_claude(_tailor_anthropic, resume, job_description)
-        tailored = _review_tailored_resume(_tailor_anthropic, resume, tailored, job_description)
+        if _has_time_for_review(started):
+            tailored = _review_tailored_resume(_tailor_anthropic, resume, tailored, job_description)
         if body.hidden_keywords:
             tailored.hidden_keywords = select_hidden_keywords(resume.model_dump(), tailored.model_dump(), job_description)
         company, role = _history_context(db, user["user_id"], body.job_id, body.company or "", body.role or "")
@@ -1766,8 +1774,10 @@ def make_router(db: Any, cfg: Any, get_current_user: Callable) -> APIRouter:
 
         job_description = _resolve_job_description(db, user["user_id"], body.job_description, body.job_id)
 
+        started = time.monotonic()
         letter = _generate_cover_letter(_anthropic, resume, job_description)
-        letter = _review_cover_letter(_anthropic, letter, resume, job_description)
+        if _has_time_for_review(started):
+            letter = _review_cover_letter(_anthropic, letter, resume, job_description)
         company, role = _history_context(db, user["user_id"], body.job_id, body.company or "", body.role or "")
         _save_history_artifact(
             db, user["user_id"], "cover_letter", company=company, role=role,

@@ -9,6 +9,7 @@ first and paid fallbacks respect ``AI_PAID_DAILY_BUDGET_USD``.
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any, Dict
 
 from ai_router import build_ai_client
@@ -46,8 +47,10 @@ def run_action(event: Dict[str, Any], db: Any, cfg: Any) -> Dict[str, Any]:
         caption = f"{role} @ {company}"[:200]
 
         if action == "tailor":
+            started = time.monotonic()
             tailored = resume_api._tailor_with_claude(ai, resume, job_description)
-            tailored = resume_api._review_tailored_resume(ai, resume, tailored, job_description)
+            if resume_api._has_time_for_review(started):
+                tailored = resume_api._review_tailored_resume(ai, resume, tailored, job_description)
             resume_api._save_history_artifact(
                 db, user_id, "tailored_cv", company=company, role=role,
                 job_id=job_id, template="typst-silver", resume=tailored.model_dump(),
@@ -60,8 +63,10 @@ def run_action(event: Dict[str, Any], db: Any, cfg: Any) -> Dict[str, Any]:
                 parse_mode=None,
             )
         else:
+            started = time.monotonic()
             letter = resume_api._generate_cover_letter(ai, resume, job_description)
-            letter = resume_api._review_cover_letter(ai, letter, resume, job_description)
+            if resume_api._has_time_for_review(started):
+                letter = resume_api._review_cover_letter(ai, letter, resume, job_description)
             resume_api._save_history_artifact(
                 db, user_id, "cover_letter", company=company, role=role, job_id=job_id, content=letter,
             )
