@@ -141,6 +141,7 @@ jobs:
           terraform import aws_dynamodb_table.interviews     $P-interviews     2>/dev/null || true
           terraform import aws_dynamodb_table.resumes        $P-resumes        2>/dev/null || true
           terraform import aws_dynamodb_table.cv_history     $P-cv-history     2>/dev/null || true
+          terraform import aws_dynamodb_table.resume_drafts  $P-resume-drafts  2>/dev/null || true
           terraform import aws_dynamodb_table.company_size_cache $P-company-size-cache 2>/dev/null || true
           terraform import aws_dynamodb_table.scrape_runs    $P-scrape-runs    2>/dev/null || true
           terraform import aws_dynamodb_table.ai_usage      $P-ai-usage       2>/dev/null || true
