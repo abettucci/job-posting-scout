@@ -29,6 +29,7 @@ class Config:
     omniroute_api_key: str
     omniroute_model: str
     jwt_secret: str
+    signup_enabled: bool
     linkedin_email: str
     linkedin_password: str
     linkedin_source_enabled: bool
@@ -67,6 +68,8 @@ def get_config() -> Config:
         omniroute_api_key=os.environ.get("OMNIROUTE_API_KEY", ""),
         omniroute_model=os.environ.get("OMNIROUTE_MODEL", "auto"),
         jwt_secret=os.environ.get("JWT_SECRET", "change-me"),
+        # Public sign-up is closed unless explicitly enabled; existing accounts can always log in.
+        signup_enabled=os.environ.get("SIGNUP_ENABLED", "false").lower() == "true",
         linkedin_email=os.environ.get("LINKEDIN_EMAIL", ""),
         linkedin_password=os.environ.get("LINKEDIN_PASSWORD", ""),
         linkedin_source_enabled=os.environ.get("ENABLE_LINKEDIN_SOURCE", "false").lower() == "true",

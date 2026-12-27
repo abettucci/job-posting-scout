@@ -32,6 +32,8 @@ def make_router(db: Any, cfg: Any, get_current_user: Callable = None) -> APIRout
 
     @router.post("/signup")
     def signup(body: SignupRequest):
+        if not cfg.signup_enabled:
+            raise HTTPException(403, "Sign-up is closed")
         email = body.email.lower()
         existing = db.get_user_by_email(email)
         if existing:
