@@ -57,6 +57,20 @@ class AIRouterTests(unittest.TestCase):
         self.assertEqual(post.call_args.args[0], ai_router._GEMINI_URL.format(model="gemini-3.8-flash"))
         self.assertEqual(post.call_args.kwargs["json"]["generationConfig"]["responseMimeType"], "application/json")
 
+    def test_uses_flash_lite_when_the_main_gemini_model_is_overloaded(self):
+        router = ai_router.AIProviderRouter(
+            gemini_api_key="test-gemini", gemini_free_tier_confirmed=True
+        )
+        ok = _Response({"candidates": [{"content": {"parts": [{"text": "hi"}]}}]})
+        with patch.object(ai_router.requests, "post", side_effect=[_Response(status_code=503), ok]) as post:
+            response = router.messages.create(max_tokens=64, messages=[{"role": "user", "content": "Hello"}])
+
+        self.assertEqual(response.content[0].text, "hi")
+        self.assertEqual(router.last_model, "gemini-3.5-flash-lite")
+        self.assertEqual(
+            post.call_args.args[0], ai_router._GEMINI_URL.format(model="gemini-3.5-flash-lite")
+        )
+
     def test_falls_through_free_providers_before_haiku(self):
         anthropic_response = types.SimpleNamespace(
             content=[types.SimpleNamespace(type="text", text='{"ok":true}')],
@@ -71,6 +85,7 @@ class AIRouterTests(unittest.TestCase):
             resource=MagicMock(return_value=types.SimpleNamespace(Table=MagicMock(return_value=fake_table)))
         )
         with patch.dict(sys.modules, {"boto3": fake_boto3}), patch.object(ai_router.requests, "post", side_effect=[
+            _Response(status_code=429),
             _Response(status_code=429),
             _Response(status_code=503),
         ]) as post, patch.object(ai_router, "Anthropic", return_value=anthropic_client):
@@ -95,6 +110,7 @@ class AIRouterTests(unittest.TestCase):
             [call.args[0] for call in post.call_args_list],
             [
                 ai_router._GEMINI_URL.format(model=ai_router._GEMINI_MODEL),
+                ai_router._GEMINI_URL.format(model=ai_router._GEMINI_FALLBACK_MODEL),
                 ai_router._OPENROUTER_URL,
             ],
         )
