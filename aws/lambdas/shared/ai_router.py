@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import json
+import threading
 import time
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
@@ -82,6 +83,30 @@ class _Messages:
 
     def create(self, **kwargs: Any) -> Any:
         return self._router.create(**kwargs)
+
+
+def _post_with_deadline(url: str, *, timeout: float, **kwargs: Any) -> Any:
+    """``requests.post`` bounded by wall-clock time.
+
+    The ``timeout`` of requests only limits silence between bytes, so a provider
+    that sends keep-alive data can run far past it and exhaust the Lambda.
+    """
+    outcome: Dict[str, Any] = {}
+
+    def send() -> None:
+        try:
+            outcome["response"] = requests.post(url, timeout=timeout, **kwargs)
+        except BaseException as exc:  # re-raised on the caller's thread
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=send, daemon=True)
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        raise TimeoutError("provider exceeded its time budget")
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["response"]
 
 
 class AIProviderRouter:
@@ -208,7 +233,7 @@ class AIProviderRouter:
         body: Dict[str, Any] = {"contents": contents, "generationConfig": generation_config}
         if system:
             body["systemInstruction"] = {"parts": [{"text": system}]}
-        response = requests.post(
+        response = _post_with_deadline(
             _GEMINI_URL.format(model=model),
             headers={"x-goog-api-key": self._gemini_api_key, "Content-Type": "application/json"},
             json=body,
@@ -257,7 +282,7 @@ class AIProviderRouter:
         if provider == "openrouter":
             headers["HTTP-Referer"] = "https://job-posting-scout.vercel.app"
             headers["X-Title"] = "Job Posting Scout"
-        response = requests.post(url, headers=headers, json=body, timeout=timeout)
+        response = _post_with_deadline(url, headers=headers, json=body, timeout=timeout)
         response.raise_for_status()
         payload = response.json()
         choices = payload.get("choices") or []
