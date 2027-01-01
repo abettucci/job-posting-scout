@@ -14,6 +14,8 @@ from anthropic import Anthropic
 logger = logging.getLogger(__name__)
 
 _GEMINI_MODEL = "gemini-3.8-flash"
+# Same free key; used when the main model is overloaded (HTTP 503) or fails.
+_GEMINI_FALLBACK_MODEL = "gemini-3.5-flash-lite"
 _GROQ_MODEL = "openai/gpt-oss-120b"
 _OPENROUTER_MODEL = "openrouter/free"
 _ANTHROPIC_MODEL = "claude-haiku-5-5"
@@ -151,6 +153,7 @@ class AIProviderRouter:
         active = []
         if self._gemini_api_key and self._gemini_free_tier_confirmed:
             active.append(("gemini", _GEMINI_MODEL))
+            active.append(("gemini", _GEMINI_FALLBACK_MODEL))
         if self._openrouter_api_key:
             active.append(("openrouter", _OPENROUTER_MODEL))
         # With no paid budget, paid providers can't run; listing them would shrink
@@ -175,7 +178,10 @@ class AIProviderRouter:
                 errors.append(f"{provider}:deadline")
                 break
             providers_left = len(active) - index
-            provider_timeout = max(1.0, min(requested_timeout, remaining / providers_left))
+            share = remaining / providers_left
+            if model == _GEMINI_MODEL and providers_left > 1:
+                share = remaining * 0.55  # the best free model gets the largest slice
+            provider_timeout = max(1.0, min(requested_timeout, share))
             reservation = None
             try:
                 if provider in _PAID_RATES:
@@ -212,7 +218,10 @@ class AIProviderRouter:
                 status = getattr(getattr(exc, "response", None), "status_code", None)
                 if status:
                     detail = f"HTTP {status}"
-                logger.warning("AI provider failed provider=%s error=%s detail=%s", provider, type(exc).__name__, detail)
+                logger.warning(
+                    "AI provider failed provider=%s model=%s error=%s detail=%s",
+                    provider, model, type(exc).__name__, detail,
+                )
 
         raise AIProviderUnavailableError(", ".join(errors) or "provider deadline exceeded")
 
